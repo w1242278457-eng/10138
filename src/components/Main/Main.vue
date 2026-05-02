@@ -129,6 +129,13 @@ interface ImageValidationResult {
   errorMessage?: string
 }
 
+interface UploadRecord {
+  fileHash: string
+  qrContent: string
+  codeType: QrCodeType
+  file: File | null
+}
+
 //  是否美化
 const themeStatus = ref<string>('none')
 
@@ -138,6 +145,7 @@ const alipayVal = ref<any>()
 const alipayQrcodeImg = ref<string>()
 const alipayValidationStatus = ref<'none' | 'success' | 'error'>('none')
 const alipayErrorMessage = ref<string>('')
+const alipayUploadRecord = ref<UploadRecord | null>(null)
 
 // 支付宝收款码白名单 - 更严格的匹配规则
 const alipayPatterns = [
@@ -152,6 +160,7 @@ const wechatVal = ref<any>()
 const wechatQrcodeImg = ref<string>()
 const wechatValidationStatus = ref<'none' | 'success' | 'error'>('none')
 const wechatErrorMessage = ref<string>('')
+const wechatUploadRecord = ref<UploadRecord | null>(null)
 
 // 微信收款码白名单 - 更严格的匹配规则
 const wechatPatterns = [
@@ -165,6 +174,18 @@ const wechatPatterns = [
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
 const MAX_IMAGE_DIMENSION = 4000 // 最大宽高
 const MIN_IMAGE_DIMENSION = 100 // 最小宽高
+
+const getTypeDisplayName = (type: QrCodeType): string => {
+  switch (type) {
+    case 'wechat': return '微信收款码'
+    case 'alipay': return '支付宝收款码'
+    default: return '未知类型码'
+  }
+}
+
+const getOppositeType = (type: QrCodeType): QrCodeType => {
+  return type === 'wechat' ? 'alipay' : 'wechat'
+}
 
 // 计算文件哈希用于检测重复上传
 const getFileHash = async (file: File): Promise<string> => {
@@ -200,8 +221,8 @@ const hasTransparentBackground = (image: HTMLImageElement): boolean => {
   return false
 }
 
-// 图片预验证
-const validateImage = async (file: File, expectedType: QrCodeType): Promise<ImageValidationResult> => {
+// 图片预验证 - 增强版，确保所有问题都被拦截
+const validateImage = async (file: File): Promise<ImageValidationResult> => {
   if (!file) {
     return { success: false, errorMessage: '请选择图片文件' }
   }
@@ -216,35 +237,51 @@ const validateImage = async (file: File, expectedType: QrCodeType): Promise<Imag
 
   const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/bmp', 'image/webp']
   if (!validTypes.includes(file.type)) {
-    return { success: false, errorMessage: '不支持的图片格式，请上传 jpg/png/gif/bmp/webp 格式的图片' }
+    return { 
+      success: false, 
+      errorMessage: `不支持的图片格式（当前格式：${file.type || '未知'}），请上传 jpg/png/gif/bmp/webp 格式的图片` 
+    }
   }
 
   if (file.size > MAX_FILE_SIZE) {
-    return { success: false, errorMessage: `图片文件过大（${(file.size / 1024 / 1024).toFixed(2)}MB），请选择小于 5MB 的图片` }
+    const sizeMB = (file.size / 1024 / 1024).toFixed(2)
+    return { 
+      success: false, 
+      errorMessage: `图片文件过大（${sizeMB}MB），超过限制 5MB。请压缩图片或选择更小的图片。` 
+    }
   }
 
   return new Promise((resolve) => {
     const image = new Image()
     image.onload = () => {
       if (image.width < MIN_IMAGE_DIMENSION || image.height < MIN_IMAGE_DIMENSION) {
-        resolve({ success: false, errorMessage: `图片尺寸过小（${image.width}x${image.height}），请上传尺寸不小于 ${MIN_IMAGE_DIMENSION}x${MIN_IMAGE_DIMENSION} 的图片` })
+        resolve({ 
+          success: false, 
+          errorMessage: `图片尺寸过小（${image.width}x${image.height}），最小需要 ${MIN_IMAGE_DIMENSION}x${MIN_IMAGE_DIMENSION}。请上传清晰且尺寸足够的二维码图片。` 
+        })
         return
       }
 
       if (image.width > MAX_IMAGE_DIMENSION || image.height > MAX_IMAGE_DIMENSION) {
-        resolve({ success: false, errorMessage: `图片尺寸过大（${image.width}x${image.height}），请上传尺寸不超过 ${MAX_IMAGE_DIMENSION}x${MAX_IMAGE_DIMENSION} 的图片` })
+        resolve({ 
+          success: false, 
+          errorMessage: `图片尺寸过大（${image.width}x${image.height}），最大限制 ${MAX_IMAGE_DIMENSION}x${MAX_IMAGE_DIMENSION}。请压缩图片尺寸后重新上传。` 
+        })
         return
       }
 
       if (hasTransparentBackground(image)) {
-        resolve({ success: false, errorMessage: '检测到图片带有透明背景，透明背景可能导致二维码识别不稳定，请使用白色背景的图片重新上传' })
+        resolve({ 
+          success: false, 
+          errorMessage: '检测到图片带有透明背景。透明背景会导致二维码识别不稳定，生成的二合一码可能无法扫码。请使用白色背景的截图或重新保存为非透明格式。' 
+        })
         return
       }
 
       resolve({ success: true })
     }
     image.onerror = () => {
-      resolve({ success: false, errorMessage: '图片加载失败，请确认文件是有效的图片格式' })
+      resolve({ success: false, errorMessage: '图片加载失败，请确认文件是有效的图片格式，且文件未损坏。' })
     }
     image.src = URL.createObjectURL(file)
   })
@@ -282,58 +319,80 @@ const detectQrCodeType = (content: string): QrCodeType => {
 const alipayWhiteList = ['alipay.com']
 const wechatWhiteList = ['wxp://', 'weixin.qq.com', 'wechatpay.cn', 'wx.tenpay.com', 'payapp.weixin.qq.com']
 
-// 存储已上传文件的哈希值
-const alipayFileHash = ref<string>('')
-const wechatFileHash = ref<string>('')
-
-// 检测是否重复上传
-const checkDuplicateUpload = async (file: File, currentType: QrCodeType): Promise<{ isDuplicate: boolean; duplicateType: QrCodeType | null }> => {
+// 检测是否重复上传（基于文件哈希和二维码内容双重检测）
+const checkDuplicateUpload = async (
+  file: File, 
+  currentType: QrCodeType, 
+  qrContent?: string
+): Promise<{ isDuplicate: boolean; duplicateType: QrCodeType | null; duplicateReason: 'file' | 'content' | null }> => {
   const fileHash = await getFileHash(file)
   
-  if (currentType === 'wechat' && wechatFileHash.value === fileHash) {
-    return { isDuplicate: true, duplicateType: 'wechat' }
+  const currentRecord = currentType === 'wechat' ? wechatUploadRecord.value : alipayUploadRecord.value
+  const oppositeRecord = currentType === 'wechat' ? alipayUploadRecord.value : wechatUploadRecord.value
+  
+  if (currentRecord) {
+    if (currentRecord.fileHash === fileHash) {
+      return { isDuplicate: true, duplicateType: currentType, duplicateReason: 'file' }
+    }
+    if (qrContent && currentRecord.qrContent === qrContent) {
+      return { isDuplicate: true, duplicateType: currentType, duplicateReason: 'content' }
+    }
   }
   
-  if (currentType === 'alipay' && alipayFileHash.value === fileHash) {
-    return { isDuplicate: true, duplicateType: 'alipay' }
+  if (oppositeRecord) {
+    if (oppositeRecord.fileHash === fileHash) {
+      return { isDuplicate: true, duplicateType: getOppositeType(currentType), duplicateReason: 'file' }
+    }
+    if (qrContent && oppositeRecord.qrContent === qrContent) {
+      return { isDuplicate: true, duplicateType: getOppositeType(currentType), duplicateReason: 'content' }
+    }
   }
   
-  if (currentType === 'wechat' && alipayFileHash.value === fileHash) {
-    return { isDuplicate: true, duplicateType: 'alipay' }
-  }
-  
-  if (currentType === 'alipay' && wechatFileHash.value === fileHash) {
-    return { isDuplicate: true, duplicateType: 'wechat' }
-  }
-  
-  return { isDuplicate: false, duplicateType: null }
+  return { isDuplicate: false, duplicateType: null, duplicateReason: null }
 }
 
-// 存储文件哈希
-const saveFileHash = async (file: File, type: QrCodeType) => {
-  const hash = await getFileHash(file)
+// 保存上传记录
+const saveUploadRecord = async (file: File, type: QrCodeType, qrContent: string, detectedType: QrCodeType) => {
+  const fileHash = await getFileHash(file)
+  const record: UploadRecord = {
+    fileHash,
+    qrContent,
+    codeType: detectedType,
+    file
+  }
+  
   if (type === 'wechat') {
-    wechatFileHash.value = hash
+    wechatUploadRecord.value = record
   } else if (type === 'alipay') {
-    alipayFileHash.value = hash
+    alipayUploadRecord.value = record
   }
 }
 
-// 清除验证状态
-const clearValidation = (type: QrCodeType) => {
+// 完整清除上传状态（验证失败时必须调用，防止残留数据进入生成流程）
+const clearUploadState = (type: QrCodeType) => {
   if (type === 'wechat') {
     wechatValidationStatus.value = 'none'
     wechatErrorMessage.value = ''
-    wechatFileHash.value = ''
+    wechatUploadRecord.value = null
+    wechatVal.value = undefined
+    wechatQrcodeImg.value = undefined
+    wechatFileList.value = undefined
   } else if (type === 'alipay') {
     alipayValidationStatus.value = 'none'
     alipayErrorMessage.value = ''
-    alipayFileHash.value = ''
+    alipayUploadRecord.value = null
+    alipayVal.value = undefined
+    alipayQrcodeImg.value = undefined
+    alipayFileList.value = undefined
   }
 }
 
-// 显示验证错误
-const showValidationError = (type: QrCodeType, message: string) => {
+// 显示验证错误 - 并立即清除相关状态
+const showValidationError = (type: QrCodeType, message: string, preserveOldValue: boolean = false) => {
+  if (!preserveOldValue) {
+    clearUploadState(type)
+  }
+  
   if (type === 'wechat') {
     wechatValidationStatus.value = 'error'
     wechatErrorMessage.value = message
@@ -341,8 +400,9 @@ const showValidationError = (type: QrCodeType, message: string) => {
     alipayValidationStatus.value = 'error'
     alipayErrorMessage.value = message
   }
+  
   NotifyPlugin.error({
-    title: '验证失败',
+    title: `${getTypeDisplayName(type)}验证失败`,
     content: message,
   })
 }
@@ -364,46 +424,56 @@ const alipayChange = async (v: any) => {
   
   const file = alipayFileList.value
   
-  clearValidation('alipay')
+  clearUploadState('alipay')
   
-  const imgValidation = await validateImage(file, 'alipay')
+  const imgValidation = await validateImage(file)
   if (!imgValidation.success) {
     showValidationError('alipay', imgValidation.errorMessage || '图片验证失败')
     return
   }
   
-  const duplicateCheck = await checkDuplicateUpload(file, 'alipay')
-  if (duplicateCheck.isDuplicate && duplicateCheck.duplicateType === 'alipay') {
-    showValidationError('alipay', '您已上传过相同的支付宝收款码，无需重复上传')
-    return
-  }
-  if (duplicateCheck.isDuplicate && duplicateCheck.duplicateType === 'wechat') {
-    showValidationError('alipay', '这张图片与您刚才上传的微信收款码是同一张图片，请上传正确的支付宝收款码')
+  const preDuplicateCheck = await checkDuplicateUpload(file, 'alipay')
+  if (preDuplicateCheck.isDuplicate) {
+    const duplicateTypeName = getTypeDisplayName(preDuplicateCheck.duplicateType!)
+    if (preDuplicateCheck.duplicateType === 'alipay') {
+      showValidationError('alipay', `您已上传过相同的支付宝收款码，无需重复上传。如需更换，请先确认新图片与原图不同。`)
+    } else {
+      showValidationError('alipay', `检测到这张图片与您刚才上传的【${duplicateTypeName}】是同一张图片。请确保：1. 支付宝输入框上传支付宝收款码；2. 微信输入框上传微信收款码；3. 两张码分别来自不同账号。`)
+    }
     return
   }
   
   const res = await loadImg(file)
   
   if (!res) {
-    showValidationError('alipay', '无法识别二维码内容，请确保：1. 图片清晰无模糊；2. 二维码完整无遮挡；3. 图片无反光或阴影；4. 二维码方向正确')
+    showValidationError('alipay', '【支付宝收款码】无法识别二维码内容。可能原因及解决方案：1. 图片模糊不清 → 请重新截图或拍摄清晰的二维码；2. 二维码被遮挡 → 确保二维码完整可见；3. 图片有反光或阴影 → 在光线充足处重新拍摄；4. 二维码方向错误 → 确保二维码正放；5. 非收款码图片 → 请确认上传的是支付宝或微信收款码。')
     return
   }
   
-  const detectedType = detectQrCodeType(String(res))
+  const qrContent = String(res)
+  const detectedType = detectQrCodeType(qrContent)
+  
+  const contentDuplicateCheck = await checkDuplicateUpload(file, 'alipay', qrContent)
+  if (contentDuplicateCheck.isDuplicate) {
+    const duplicateTypeName = getTypeDisplayName(contentDuplicateCheck.duplicateType!)
+    showValidationError('alipay', `检测到该二维码内容与已上传的【${duplicateTypeName}】重复。请确认：1. 您上传的是两个不同的收款码；2. 不是同一张图片多次上传；3. 不是相同内容的不同格式图片。`)
+    return
+  }
   
   if (detectedType === 'unknown') {
-    showValidationError('alipay', `识别的二维码不是有效的收款码。识别内容：${String(res).substring(0, 50)}${String(res).length > 50 ? '...' : ''}。请上传微信或支付宝的收款码。`)
+    const previewContent = qrContent.substring(0, 80) + (qrContent.length > 80 ? '...' : '')
+    showValidationError('alipay', `【支付宝收款码】识别失败：检测到的二维码不是有效的微信或支付宝收款码。\n\n识别到的内容：${previewContent}\n\n请确认：1. 您上传的是支付宝或微信官方收款码；2. 不是普通网址二维码或其他类型二维码。`)
     return
   }
   
   if (detectedType === 'wechat') {
-    showValidationError('alipay', `检测到您上传的是【微信收款码】，请点击"请上传微信收款码"输入框重新上传，或点击当前输入框切换为支付宝收款码。`)
+    showValidationError('alipay', `⚠️ 【码类型放反】检测到您在【支付宝收款码】输入框上传了【微信收款码】！\n\n正确操作：1. 当前输入框（蓝色按钮）应上传【支付宝收款码】；2. 下方输入框（绿色按钮）应上传【微信收款码】；3. 请将此图片移到下方微信输入框重新上传。`)
     return
   }
   
-  await saveFileHash(file, 'alipay')
+  await saveUploadRecord(file, 'alipay', qrContent, detectedType)
   
-  alipayVal.value = String(res)
+  alipayVal.value = qrContent
   alipayQrcodeImg.value = await drawQR(alipayVal.value, true)
   showValidationSuccess('alipay')
   showQrcode()
@@ -415,46 +485,56 @@ const wechatChange = async (v: any) => {
   
   const file = wechatFileList.value
   
-  clearValidation('wechat')
+  clearUploadState('wechat')
   
-  const imgValidation = await validateImage(file, 'wechat')
+  const imgValidation = await validateImage(file)
   if (!imgValidation.success) {
     showValidationError('wechat', imgValidation.errorMessage || '图片验证失败')
     return
   }
   
-  const duplicateCheck = await checkDuplicateUpload(file, 'wechat')
-  if (duplicateCheck.isDuplicate && duplicateCheck.duplicateType === 'wechat') {
-    showValidationError('wechat', '您已上传过相同的微信收款码，无需重复上传')
-    return
-  }
-  if (duplicateCheck.isDuplicate && duplicateCheck.duplicateType === 'alipay') {
-    showValidationError('wechat', '这张图片与您刚才上传的支付宝收款码是同一张图片，请上传正确的微信收款码')
+  const preDuplicateCheck = await checkDuplicateUpload(file, 'wechat')
+  if (preDuplicateCheck.isDuplicate) {
+    const duplicateTypeName = getTypeDisplayName(preDuplicateCheck.duplicateType!)
+    if (preDuplicateCheck.duplicateType === 'wechat') {
+      showValidationError('wechat', `您已上传过相同的微信收款码，无需重复上传。如需更换，请先确认新图片与原图不同。`)
+    } else {
+      showValidationError('wechat', `检测到这张图片与您刚才上传的【${duplicateTypeName}】是同一张图片。请确保：1. 微信输入框上传微信收款码；2. 支付宝输入框上传支付宝收款码；3. 两张码分别来自不同账号。`)
+    }
     return
   }
   
   const res = await loadImg(file)
   
   if (!res) {
-    showValidationError('wechat', '无法识别二维码内容，请确保：1. 图片清晰无模糊；2. 二维码完整无遮挡；3. 图片无反光或阴影；4. 二维码方向正确')
+    showValidationError('wechat', '【微信收款码】无法识别二维码内容。可能原因及解决方案：1. 图片模糊不清 → 请重新截图或拍摄清晰的二维码；2. 二维码被遮挡 → 确保二维码完整可见；3. 图片有反光或阴影 → 在光线充足处重新拍摄；4. 二维码方向错误 → 确保二维码正放；5. 非收款码图片 → 请确认上传的是微信或支付宝收款码。')
     return
   }
   
-  const detectedType = detectQrCodeType(String(res))
+  const qrContent = String(res)
+  const detectedType = detectQrCodeType(qrContent)
+  
+  const contentDuplicateCheck = await checkDuplicateUpload(file, 'wechat', qrContent)
+  if (contentDuplicateCheck.isDuplicate) {
+    const duplicateTypeName = getTypeDisplayName(contentDuplicateCheck.duplicateType!)
+    showValidationError('wechat', `检测到该二维码内容与已上传的【${duplicateTypeName}】重复。请确认：1. 您上传的是两个不同的收款码；2. 不是同一张图片多次上传；3. 不是相同内容的不同格式图片。`)
+    return
+  }
   
   if (detectedType === 'unknown') {
-    showValidationError('wechat', `识别的二维码不是有效的收款码。识别内容：${String(res).substring(0, 50)}${String(res).length > 50 ? '...' : ''}。请上传微信或支付宝的收款码。`)
+    const previewContent = qrContent.substring(0, 80) + (qrContent.length > 80 ? '...' : '')
+    showValidationError('wechat', `【微信收款码】识别失败：检测到的二维码不是有效的微信或支付宝收款码。\n\n识别到的内容：${previewContent}\n\n请确认：1. 您上传的是微信或支付宝官方收款码；2. 不是普通网址二维码或其他类型二维码。`)
     return
   }
   
   if (detectedType === 'alipay') {
-    showValidationError('wechat', `检测到您上传的是【支付宝收款码】，请点击"请上传支付宝收款码"输入框重新上传，或点击当前输入框切换为微信收款码。`)
+    showValidationError('wechat', `⚠️ 【码类型放反】检测到您在【微信收款码】输入框上传了【支付宝收款码】！\n\n正确操作：1. 当前输入框（绿色按钮）应上传【微信收款码】；2. 上方输入框（蓝色按钮）应上传【支付宝收款码】；3. 请将此图片移到上方支付宝输入框重新上传。`)
     return
   }
   
-  await saveFileHash(file, 'wechat')
+  await saveUploadRecord(file, 'wechat', qrContent, detectedType)
   
-  wechatVal.value = String(res)
+  wechatVal.value = qrContent
   wechatQrcodeImg.value = await drawQR(wechatVal.value)
   showValidationSuccess('wechat')
   showQrcode()
